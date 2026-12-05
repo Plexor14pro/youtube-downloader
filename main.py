@@ -1,28 +1,23 @@
 #!/usr/bin/env python3
-"""YouTube Downloader - GUI por defecto, CLI con argumentos."""
+"""YouTube Downloader - GUI por defecto y CLI con argumentos."""
 
-import sys
 import argparse
+import sys
 from pathlib import Path
-from config import DEFAULT_OUTPUT_DIR, DEFAULT_QUALITY, QUALITY_MAP, Colors
-from downloader import YouTubeDownloader
 
-
-def format_size(size_bytes):
-    if not size_bytes:
-        return "?"
-    for unit in ["B", "KB", "MB", "GB"]:
-        if size_bytes < 1024:
-            return f"{size_bytes:.1f}{unit}"
-        size_bytes /= 1024
-    return f"{size_bytes:.1f}TB"
-
-
-def safe_print(text):
-    try:
-        print(text)
-    except UnicodeEncodeError:
-        print(text.encode("ascii", "replace").decode("ascii"))
+from config import (
+    APP_NAME,
+    APP_VERSION,
+    AUDIO_FORMATS,
+    DEFAULT_AUDIO_FORMAT,
+    DEFAULT_OUTPUT_DIR,
+    DEFAULT_QUALITY,
+    QUALITY_MAP,
+    VIDEO_QUALITIES,
+    has_ffmpeg,
+)
+from downloader import DownloadCancelled, YouTubeDownloader
+from utils import format_duration, format_size, is_url
 
 
 def progress_hook(d):
@@ -30,55 +25,114 @@ def progress_hook(d):
         downloaded = d.get("downloaded_bytes", 0)
         total = d.get("total_bytes") or d.get("total_bytes_estimate", 0)
         speed = d.get("speed", 0)
+        eta = d.get("eta")
         if total > 0:
             pct = (downloaded / total) * 100
             bar_len = 30
             filled = int(bar_len * pct / 100)
             bar = "#" * filled + "-" * (bar_len - filled)
             spd = f"{format_size(speed)}/s" if speed else "?"
-            print(f"\r[{bar}] {pct:.1f}% {format_size(downloaded)}/{format_size(total)} @ {spd}  ", end="", flush=True)
+            eta_txt = format_duration(eta) if eta else "--:--"
+            print(f"\r[{bar}] {pct:.1f}% {format_size(downloaded)}/{format_size(total)} @ {spd} ETA {eta_txt}  ", end="", flush=True)
     elif d["status"] == "finished":
-        print("\n[OK] Fusionando...")
+        print("\n[OK] Procesando...")
 
 
-def cli_main():
-    parser = argparse.ArgumentParser(description="YouTube Downloader")
-    parser.add_argument("url", nargs="?", help="URL de YouTube")
-    parser.add_argument("-q", "--quality", default=DEFAULT_QUALITY, choices=list(QUALITY_MAP.keys()))
-    parser.add_argument("-o", "--output", type=Path, default=DEFAULT_OUTPUT_DIR)
-    parser.add_argument("-a", "--audio-only", action="store_true")
-    args = parser.parse_args()
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="youtube-downloader",
+        description="Descarga videos, playlists y audio con yt-dlp.",
+    )
+    parser.add_argument("urls", nargs="*", metavar="URL", help="URL(s) a descargar")
+    parser.add_argument("-u", "--url", action="append", default=[], dest="url_args", help="URL a descargar (se puede repetir)")
+    parser.add_argument("-q", "--quality", default=DEFAULT_QUALITY, choices=VIDEO_QUALITIES, help="Calidad de video")
+    parser.add_argument("-o", "--output", type=Path, default=DEFAULT_OUTPUT_DIR, help="Carpeta de destino")
+    parser.add_argument("-a", "--audio-only", action="store_true", help="Descargar solo audio")
+    parser.add_argument("-f", "--audio-format", default=DEFAULT_AUDIO_FORMAT, choices=list(AUDIO_FORMATS), help="Formato de audio")
+    parser.add_argument("-p", "--playlist", action="store_true", help="Descargar la playlist completa")
+    parser.add_argument("-F", "--format", dest="format_id", help="ID de formato exacto (ver --list-formats)")
+    parser.add_argument("--list-formats", action="store_true", help="Listar formatos disponibles y salir")
+    parser.add_argument("--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
+    return parser
 
-    if not args.url:
+
+def cli_main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    urls = args.urls + args.url_args
+
+    if not urls:
         parser.print_help()
         return 1
 
-    if "youtube.com" not in args.url and "youtu.be" not in args.url:
-        print("Error: URL no es de YouTube")
-        return 1
+    invalid = [u for u in urls if not is_url(u)]
+    if invalid:
+        for url in invalid:
+            print(f"Error: URL invalida: {url}")
+        return 2
 
-    dl = YouTubeDownloader(output_dir=args.output, quality=args.quality, progress_hook=progress_hook)
-    result = dl.download(args.url, audio_only=args.audio_only)
+    if not has_ffmpeg():
+        print("Aviso: ffmpeg/ffprobe no encontrado. Algunas calidades y la conversion de audio pueden fallar.")
 
-    if result:
-        title = result["title"] or "video"
-        filepath = str(result["filepath"]) or "?"
-        print(f"\n[OK] Descarga exitosa!")
-        safe_print(f"  Titulo: {title}")
-        safe_print(f"  Archivo: {filepath}")
+    if args.list_formats:
+        dl = YouTubeDownloader(output_dir=args.output, quality=args.quality, playlist=args.playlist)
+        for url in urls:
+            print(f"\n==> {url}")
+            formats = dl.get_formats(url)
+            if not formats:
+                print(f"[ERROR] {dl.last_error or 'No se encontraron formatos'}")
+                continue
+            print(f"{'ID':<8}{'EXT':<6}{'RES':<10}{'FPS':<5}{'SIZE':<10}{'VCODEC':<14}{'ACODEC':<12}NOTA")
+            for f in formats:
+                print(
+                    f"{str(f['id']):<8}{str(f['ext']):<6}{str(f['resolution']):<10}"
+                    f"{str(f['fps'] or ''):<5}{format_size(f['filesize']):<10}"
+                    f"{str(f['vcodec'] or '-'):<14}{str(f['acodec'] or '-'):<12}{f['note']}"
+                )
         return 0
-    else:
-        print(f"\n[ERROR] {dl.last_error}")
-        return 1
+
+    exit_code = 0
+    for url in urls:
+        print(f"\n==> {url}")
+        dl = YouTubeDownloader(
+            output_dir=args.output,
+            quality=args.quality,
+            progress_hook=progress_hook,
+            playlist=args.playlist,
+            format_id=args.format_id,
+        )
+        try:
+            results = dl.download(url, audio_only=args.audio_only, audio_format=args.audio_format)
+        except DownloadCancelled:
+            print("\nCancelado")
+            return 130
+
+        if not results:
+            print(f"[ERROR] {dl.last_error or 'No se descargo nada'}")
+            exit_code = 1
+            continue
+
+        for item in results:
+            if item.get("error"):
+                print(f"[ERROR] {item.get('title')}: {item['error']}")
+                exit_code = 1
+            else:
+                print(f"[OK] {item.get('title')}")
+                print(f"     {item.get('filepath')}")
+
+    return exit_code
 
 
-if __name__ == "__main__":
+def main() -> None:
     try:
         if len(sys.argv) > 1:
             sys.exit(cli_main())
-        else:
-            from gui import run
-            run()
+        from gui import run
+        run()
     except KeyboardInterrupt:
         print("\nCancelado")
         sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()
