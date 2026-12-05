@@ -1,8 +1,12 @@
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
 *.mp4
 *.m4a
+*.mp3
+*.opus
+*.wav
 *.part
 *.ytdl
 .venv/
