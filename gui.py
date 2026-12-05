@@ -112,6 +112,17 @@ class App(tk.Tk):
         self.playlist_var = tk.BooleanVar()
         ttk.Checkbutton(opts, text="Playlist", variable=self.playlist_var).grid(row=0, column=4, sticky="w")
 
+        # Selector de formato exacto
+        fmt_frame = ttk.Frame(frame)
+        fmt_frame.pack(fill="x", pady=(0, 8))
+        ttk.Label(fmt_frame, text="Formato:").pack(side="left")
+        self.format_var = tk.StringVar(value="auto")
+        self.format_combo = ttk.Combobox(fmt_frame, textvariable=self.format_var, values=["auto"],
+                                        state="readonly", width=12)
+        self.format_combo.pack(side="left", padx=(4, 8))
+        self.formats_btn = ttk.Button(fmt_frame, text="Ver formatos", command=self._show_formats)
+        self.formats_btn.pack(side="left")
+
         # Carpeta de destino
         out_frame = ttk.Frame(frame)
         out_frame.pack(fill="x", pady=(0, 8))
@@ -186,6 +197,63 @@ class App(tk.Tk):
     def _sync_audio_state(self):
         self.audio_combo.configure(state="readonly" if self.audio_var.get() else "disabled")
 
+    def _show_formats(self):
+        url = self.url_var.get().strip()
+        if not is_url(url):
+            items = list(self.queue_box.get(0, "end"))
+            url = items[0] if items else ""
+        if not is_url(url):
+            messagebox.showwarning("Aviso", "Pega un link valido o agrega uno a la cola")
+            return
+        self.formats_btn.configure(state="disabled")
+        self.status_var.set("Obteniendo formatos...")
+        threading.Thread(target=self._formats_worker, args=(url,), daemon=True).start()
+
+    def _formats_worker(self, url):
+        dl = YouTubeDownloader()
+        formats = dl.get_formats(url)
+        if formats:
+            self.msg_queue.put(("formats", formats))
+        else:
+            self.msg_queue.put(("formats_error", dl.last_error or "No se encontraron formatos"))
+
+    def _open_formats_dialog(self, formats):
+        win = tk.Toplevel(self)
+        win.title("Formatos disponibles")
+        win.geometry("780x440")
+        win.configure(bg=BG)
+        win.transient(self)
+
+        columns = ("id", "ext", "res", "fps", "size", "vcodec", "acodec", "note")
+        headings = {
+            "id": "ID", "ext": "Ext", "res": "Resolucion", "fps": "FPS",
+            "size": "Tamano", "vcodec": "Video", "acodec": "Audio", "note": "Nota",
+        }
+        widths = {"id": 70, "ext": 50, "res": 90, "fps": 45, "size": 80,
+                  "vcodec": 110, "acodec": 90, "note": 150}
+        tree = ttk.Treeview(win, columns=columns, show="headings", height=15)
+        for col in columns:
+            tree.heading(col, text=headings[col])
+            tree.column(col, width=widths[col], anchor="w")
+        for f in formats:
+            tree.insert("", "end", values=(
+                f["id"], f["ext"], f["resolution"], f["fps"] or "",
+                format_size(f["filesize"]), f["vcodec"] or "-", f["acodec"] or "-", f["note"],
+            ))
+        tree.pack(fill="both", expand=True, padx=10, pady=10)
+
+        def use_selected(event=None):
+            selection = tree.selection()
+            if not selection:
+                return
+            values = tree.item(selection[0], "values")
+            self.format_combo.configure(values=["auto"] + [str(f["id"]) for f in formats])
+            self.format_var.set(str(values[0]))
+            win.destroy()
+
+        tree.bind("<Double-1>", use_selected)
+        ttk.Button(win, text="Usar formato seleccionado", command=use_selected).pack(pady=(0, 10))
+
     def _log(self, msg):
         self.log_text.configure(state="normal")
         self.log_text.insert("end", msg + "\n")
@@ -206,6 +274,14 @@ class App(tk.Tk):
                     self.status_var.set(data)
                 elif kind == "progress":
                     self.progress_var.set(data)
+                elif kind == "formats":
+                    self.formats_btn.configure(state="normal")
+                    self.status_var.set("Listo")
+                    self._open_formats_dialog(data)
+                elif kind == "formats_error":
+                    self.formats_btn.configure(state="normal")
+                    self.status_var.set("Listo")
+                    messagebox.showerror("Error", data)
                 elif kind == "done":
                     self._on_done(data)
         except queue.Empty:
@@ -257,6 +333,7 @@ class App(tk.Tk):
             "audio_only": self.audio_var.get(),
             "audio_format": self.audio_format_var.get(),
             "playlist": self.playlist_var.get(),
+            "format_id": None if self.format_var.get() == "auto" else self.format_var.get(),
         }
         threading.Thread(target=self._worker, args=(options,), daemon=True).start()
 
@@ -298,6 +375,7 @@ class App(tk.Tk):
                 quality=options["quality"],
                 progress_hook=hook,
                 playlist=options["playlist"],
+                format_id=options["format_id"],
             )
             self.current_downloader = dl
             try:

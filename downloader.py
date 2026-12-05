@@ -24,12 +24,14 @@ class YouTubeDownloader:
         quality: str = DEFAULT_QUALITY,
         progress_hook: Optional[Callable] = None,
         playlist: bool = False,
+        format_id: Optional[str] = None,
     ):
         self.output_dir = Path(output_dir) if output_dir else DEFAULT_OUTPUT_DIR
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.quality = quality
         self.progress_hook = progress_hook
         self.playlist = playlist
+        self.format_id = format_id
         self.last_error: Optional[str] = None
         self._cancel_event = threading.Event()
 
@@ -95,6 +97,9 @@ class YouTubeDownloader:
             if audio_format not in AUDIO_FORMATS:
                 raise ValueError(f"Formato de audio no soportado: {audio_format}")
             fmt = "bestaudio/best"
+        elif self.format_id:
+            # Si el formato elegido es solo video, se le agrega el mejor audio.
+            fmt = f"{self.format_id}+bestaudio/{self.format_id}"
         else:
             fmt = QUALITY_MAP.get(self.quality, QUALITY_MAP[DEFAULT_QUALITY])
 
@@ -214,6 +219,23 @@ class YouTubeDownloader:
         except Exception as e:
             self.last_error = str(e)
             return []
+
+    def get_formats(self, url: str) -> list[Dict[str, Any]]:
+        """Devuelve los formatos disponibles resumidos para mostrar al usuario."""
+        summary: list[Dict[str, Any]] = []
+        for f in self.list_formats(url):
+            height = f.get("height")
+            summary.append({
+                "id": f.get("format_id"),
+                "ext": f.get("ext"),
+                "resolution": f.get("resolution") or (f"{height}p" if height else "audio"),
+                "fps": f.get("fps"),
+                "filesize": f.get("filesize") or f.get("filesize_approx"),
+                "vcodec": f.get("vcodec"),
+                "acodec": f.get("acodec"),
+                "note": f.get("format_note") or "",
+            })
+        return summary
 
     def get_info(self, url: str) -> Optional[Dict[str, Any]]:
         """Obtiene informacion del video o playlist sin descargar."""

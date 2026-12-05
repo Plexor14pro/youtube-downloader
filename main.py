@@ -50,6 +50,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-a", "--audio-only", action="store_true", help="Descargar solo audio")
     parser.add_argument("-f", "--audio-format", default=DEFAULT_AUDIO_FORMAT, choices=list(AUDIO_FORMATS), help="Formato de audio")
     parser.add_argument("-p", "--playlist", action="store_true", help="Descargar la playlist completa")
+    parser.add_argument("-F", "--format", dest="format_id", help="ID de formato exacto (ver --list-formats)")
+    parser.add_argument("--list-formats", action="store_true", help="Listar formatos disponibles y salir")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
     return parser
 
@@ -72,6 +74,23 @@ def cli_main(argv=None) -> int:
     if not has_ffmpeg():
         print("Aviso: ffmpeg/ffprobe no encontrado. Algunas calidades y la conversion de audio pueden fallar.")
 
+    if args.list_formats:
+        dl = YouTubeDownloader(output_dir=args.output, quality=args.quality, playlist=args.playlist)
+        for url in urls:
+            print(f"\n==> {url}")
+            formats = dl.get_formats(url)
+            if not formats:
+                print(f"[ERROR] {dl.last_error or 'No se encontraron formatos'}")
+                continue
+            print(f"{'ID':<8}{'EXT':<6}{'RES':<10}{'FPS':<5}{'SIZE':<10}{'VCODEC':<14}{'ACODEC':<12}NOTA")
+            for f in formats:
+                print(
+                    f"{str(f['id']):<8}{str(f['ext']):<6}{str(f['resolution']):<10}"
+                    f"{str(f['fps'] or ''):<5}{format_size(f['filesize']):<10}"
+                    f"{str(f['vcodec'] or '-'):<14}{str(f['acodec'] or '-'):<12}{f['note']}"
+                )
+        return 0
+
     exit_code = 0
     for url in urls:
         print(f"\n==> {url}")
@@ -80,6 +99,7 @@ def cli_main(argv=None) -> int:
             quality=args.quality,
             progress_hook=progress_hook,
             playlist=args.playlist,
+            format_id=args.format_id,
         )
         try:
             results = dl.download(url, audio_only=args.audio_only, audio_format=args.audio_format)

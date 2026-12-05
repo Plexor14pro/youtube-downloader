@@ -57,6 +57,8 @@ Modo CLI:
     python main.py "https://url" -a -f mp3
     python main.py "https://url/playlist" -p
     python main.py "https://url1" "https://url2" --playlist
+    python main.py "https://url" --list-formats
+    python main.py "https://url" -F 137
 
 Opciones principales:
 
@@ -66,6 +68,8 @@ Opciones principales:
 - -f, --audio-format: m4a, mp3, opus, wav
 - -p, --playlist: descargar la playlist completa
 - -u, --url: URL adicional (se puede repetir)
+- -F, --format: ID de formato exacto (se combina con el mejor audio)
+- --list-formats: mostrar los formatos disponibles
 
 ### Estructura
 
@@ -88,7 +92,7 @@ Opciones principales:
 - [x] Cola de descargas
 - [x] Seleccion de calidad
 - [x] Cancelar descargas
-- [ ] Selector de formatos por video
+- [x] Selector de formatos por video
 - [ ] Historial de descargas
 
 ### Licencia
